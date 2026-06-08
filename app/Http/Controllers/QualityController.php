@@ -77,4 +77,37 @@ class QualityController extends Controller
 
         return view('quality.reports', compact('reports'));
     }
+
+    public function orderReport()
+    {
+        $poNum = request('po_num');
+        $results = [];
+        if ($poNum) {
+            try {
+                $sql = "SELECT iqr.*, ii.ITEM_CODE, ii.ITEM_DESC FROM INLINE_ITEM_QA_RESULTS iqr LEFT JOIN inv_items ii ON iqr.ITEM_ID = ii.ITEM_ID WHERE iqr.PO_ID = :po ORDER BY iqr.QUALITY_DATE DESC";
+                $results = $this->oracle->select($sql, [':po' => $poNum]);
+            } catch (\Throwable $e) { $results = []; }
+        }
+        return view('quality.order-report', compact('results', 'poNum'));
+    }
+
+    public function dateReport()
+    {
+        $date = request('date', date('Y-m-d'));
+        try {
+            $sql = "SELECT iqr.*, ii.ITEM_CODE, ii.ITEM_DESC FROM INLINE_ITEM_QA_RESULTS iqr LEFT JOIN inv_items ii ON iqr.ITEM_ID = ii.ITEM_ID WHERE TRUNC(iqr.QUALITY_DATE) = TO_DATE(:dt, 'YYYY-MM-DD') ORDER BY iqr.QUALITY_DATE DESC";
+            $results = $this->oracle->select($sql, [':dt' => $date]);
+            $summary = $this->oracle->select("SELECT USER_NAME, SUM(REJ_QTY) AS REJ_QTY, SUM(OK_QTY) AS OK_QTY FROM INLINE_ITEM_QA_RESULTS WHERE TRUNC(QUALITY_DATE) = TO_DATE(:dt, 'YYYY-MM-DD') GROUP BY USER_NAME", [':dt' => $date]);
+        } catch (\Throwable $e) { $results = []; $summary = []; }
+        return view('quality.date-report', compact('results', 'summary', 'date'));
+    }
+
+    public function qcItems()
+    {
+        try {
+            $sql = "SELECT * FROM (SELECT ITEM_ID, ITEM_CODE, ITEM_DESC FROM inv_items WHERE SALEABLE = 'Y' OR IS_SEMI_FINISHED = 'Y' OR FINISHED_PRODUCT = 'Y' ORDER BY ITEM_ID) WHERE ROWNUM <= 200";
+            $items = $this->oracle->select($sql);
+        } catch (\Throwable $e) { $items = []; }
+        return view('quality.qc-items', compact('items'));
+    }
 }

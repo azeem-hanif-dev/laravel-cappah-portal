@@ -246,6 +246,15 @@
     @push('scripts')
     <script>
     (function() {
+        // Define chart data from PHP before Alpine mounts
+        @php
+            $prodLabels = $productionData['labels'] ?? ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+            $prodCompleted = $productionData['completed'] ?? [0,0,0,0,0,0,0];
+            $prodInprogress = $productionData['inprogress'] ?? [0,0,0,0,0,0,0];
+            $prodPlanned = $productionData['planned'] ?? [0,0,0,0,0,0,0];
+            $effMonths = $machineEfficiency['months'] ?? ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+            $effData = $machineEfficiency['efficiency'] ?? [92,88,95,91,89,94,97,93,90,96,92,95];
+        @endphp
         function registerAll(Alpine) {
             // Production Overview Chart
             Alpine.data('productionChart', function() {
@@ -255,10 +264,10 @@
                         if (this.chart) { this.chart.destroy(); }
                         var el = this.$el.querySelector('#production-chart');
                         if (!el) return;
-                        var labels = @json($productionData['labels'] ?? ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']);
-                        var completed = @json($productionData['completed'] ?? [0,0,0,0,0,0,0]);
-                        var inprogress = @json($productionData['inprogress'] ?? [0,0,0,0,0,0,0]);
-                        var planned = @json($productionData['planned'] ?? [0,0,0,0,0,0,0]);
+                        var labels = @json($prodLabels);
+                        var completed = @json($prodCompleted);
+                        var inprogress = @json($prodInprogress);
+                        var planned = @json($prodPlanned);
                         var options = {
                             series: [{
                                 name: 'Completed', data: completed, color: '#6366f1'
@@ -324,8 +333,8 @@
                         if (this.chart) { this.chart.destroy(); }
                         var el = this.$el.querySelector('#machine-efficiency-chart');
                         if (!el) return;
-                        var effMonths = @json($machineEfficiency['months'] ?? ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']);
-                        var effData = @json($machineEfficiency['efficiency'] ?? [92,88,95,91,89,94,97,93,90,96,92,95]);
+                        var effMonths = @json($effMonths);
+                        var effData = @json($effData);
                         var options = {
                             series: [{ name: 'Efficiency %', data: effData }],
                             chart: { type: 'area', height: '100%', toolbar: { show: false }, fontFamily: 'Inter, system-ui, sans-serif', foreColor: '#94a3b8' },

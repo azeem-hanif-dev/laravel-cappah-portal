@@ -25,6 +25,11 @@ class AuthService
      */
     public function login(string $username, string $password): array
     {
+        // Verify Oracle connection first
+        if (!OracleService::instance()->test()) {
+            return ['success' => false, 'message' => 'Database connection failed. Please check Oracle configuration.'];
+        }
+
         $sql = "SELECT USER_ID, FULL_NAME, USER_NAME, EMAIL, PWD, 
                        USER_DESIGNATION, USER_DESC, EMP_ID, BLOCKED, 
                        ERP_USER_ID, DEPART_ID, USER_TYPE, PHONE
@@ -41,20 +46,22 @@ class AuthService
             return ['success' => false, 'message' => 'Your account has been blocked. Contact administrator.'];
         }
 
-        // Verify password using bcrypt (legacy plaintext passwords should be migrated)
+        // Verify password.
+        // Stored passwords may be bcrypt ($2y$...) or legacy plaintext.
+        // Check the format first to avoid BcryptHasher throwing on plaintext.
         $passwordMatch = false;
-        if (Hash::check($password, $user['pwd'])) {
+        $storedPwd = $user['pwd'] ?? '';
+
+        if (!empty($storedPwd) && str_starts_with($storedPwd, '$2y$')) {
+            // Bcrypt hash — use Hash::check
+            $passwordMatch = Hash::check($password, $storedPwd);
+        } elseif (!empty($storedPwd) && $storedPwd === $password) {
+            // Legacy plaintext match — auto-upgrade to bcrypt
             $passwordMatch = true;
-        }
-        // Temporary: also accept legacy plaintext match during migration phase.
-        // Remove this branch after running a password migration script to bcrypt all PWD values.
-        elseif (!empty($user['pwd']) && $user['pwd'] === $password) {
-            $passwordMatch = true;
-            // Auto-upgrade: re-hash this password now
             $newHash = Hash::make($password);
             $this->oracle->execute(
                 "UPDATE SYS_APP_USERS SET PWD = :pwd WHERE USER_ID = :uid",
-                [':pwd' => $newHash, ':uid' => $user['user_id']]
+                [':pwd' => $newHash, ':uid' => (int)$user['user_id']]
             );
             $this->oracle->commit();
         }
@@ -66,7 +73,7 @@ class AuthService
         // Update user as ACTIVE
         $this->oracle->execute(
             "UPDATE SYS_APP_USERS SET ACTIVE = 1 WHERE USER_ID = :uid",
-            [':uid' => $user['user_id']]
+            [':uid' => (int)$user['user_id']]
         );
         $this->oracle->commit();
 

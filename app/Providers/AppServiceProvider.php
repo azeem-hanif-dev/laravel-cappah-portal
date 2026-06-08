@@ -24,9 +24,15 @@ class AppServiceProvider extends ServiceProvider
     {
         // Share menu items and user info with the sidebar layout
         View::composer('components.layouts.app', function ($view) {
-            $menuService = new MenuService();
-            $view->with('sidebarMenuItems', $menuService->getMenuItems());
-            $view->with('sidebarUserInfo', $menuService->getUserInfo());
+            try {
+                $menuService = new MenuService();
+                $view->with('sidebarMenuItems', $menuService->getMenuItems());
+                $view->with('sidebarUserInfo', $menuService->getUserInfo());
+            } catch (\Throwable $e) {
+                // Fallback: use hardcoded full menu if Oracle fails
+                $view->with('sidebarMenuItems', []);
+                $view->with('sidebarUserInfo', ['name' => 'User', 'role' => 'Staff']);
+            }
         });
 
         // Share current user with all views

@@ -1,12 +1,86 @@
 @props(['menuItems' => []])
 
 @php
-// Use dynamic menu from Oracle RBAC if available, otherwise fallback to defaults
+// Use dynamic menu from Oracle RBAC if available, otherwise fallback to full defaults
 $menuItems = $sidebarMenuItems ?? $menuItems;
 
 if (empty($menuItems)) {
     $menuItems = [
         ['label' => 'Dashboard', 'icon' => 'dashboard', 'route' => 'dashboard', 'type' => 'link'],
+        [
+            'label' => 'Projects', 'icon' => 'briefcase', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'All Projects', 'route' => 'projects.index', 'icon' => 'list'],
+                ['label' => 'Project Overview', 'route' => 'projects.overview', 'icon' => 'pie-chart'],
+                ['label' => 'Project Planning', 'route' => 'projects.planning', 'icon' => 'calendar'],
+                ['label' => 'Work Orders', 'route' => 'projects.workorders', 'icon' => 'clipboard-list'],
+                ['label' => 'Add New Project', 'route' => 'projects.create', 'icon' => 'plus'],
+            ],
+        ],
+        [
+            'label' => 'Machines', 'icon' => 'cpu', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'All Machines', 'route' => 'machines.index', 'icon' => 'list'],
+                ['label' => 'Machine Overview', 'route' => 'machines.overview', 'icon' => 'bar-chart-2'],
+                ['label' => 'Maintenance', 'route' => 'machines.maintenance', 'icon' => 'tool'],
+                ['label' => 'Add Machine', 'route' => 'machines.create', 'icon' => 'plus'],
+            ],
+        ],
+        [
+            'label' => 'Molds', 'icon' => 'box', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'All Molds', 'route' => 'molds.index', 'icon' => 'list'],
+                ['label' => 'Mold Overview', 'route' => 'molds.overview', 'icon' => 'bar-chart-2'],
+                ['label' => 'Mold Production', 'route' => 'molds.production', 'icon' => 'activity'],
+                ['label' => 'Add Mold', 'route' => 'molds.create', 'icon' => 'plus'],
+            ],
+        ],
+        [
+            'label' => 'Products', 'icon' => 'package', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'All Products', 'route' => 'products.index', 'icon' => 'list'],
+                ['label' => 'Product Overview', 'route' => 'products.overview', 'icon' => 'pie-chart'],
+                ['label' => 'QR Codes', 'route' => 'products.qr', 'icon' => 'grid'],
+                ['label' => 'Add Product', 'route' => 'products.create', 'icon' => 'plus'],
+            ],
+        ],
+        [
+            'label' => 'Production', 'icon' => 'layers', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'Production Overview', 'route' => 'production.index', 'icon' => 'bar-chart-2'],
+                ['label' => 'Activity Log', 'route' => 'production.activity', 'icon' => 'activity'],
+                ['label' => 'Completion', 'route' => 'production.completion', 'icon' => 'check-circle'],
+            ],
+        ],
+        [
+            'label' => 'HR Management', 'icon' => 'users', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'Dashboard', 'route' => 'hr.index', 'icon' => 'dashboard'],
+                ['label' => 'Employees', 'route' => 'hr.employees', 'icon' => 'user-check'],
+                ['label' => 'Attendance', 'route' => 'hr.attendance', 'icon' => 'clock'],
+                ['label' => 'Leaves', 'route' => 'hr.leaves', 'icon' => 'calendar'],
+                ['label' => 'Recruitment', 'route' => 'hr.recruitment', 'icon' => 'user-plus'],
+            ],
+        ],
+        [
+            'label' => 'Quality Control', 'icon' => 'shield', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'Dashboard', 'route' => 'quality.index', 'icon' => 'dashboard'],
+                ['label' => 'Parameters', 'route' => 'quality.parameters', 'icon' => 'sliders'],
+                ['label' => 'Reports', 'route' => 'quality.reports', 'icon' => 'file-text'],
+            ],
+        ],
+        ['label' => 'Complaints', 'icon' => 'alert-circle', 'route' => 'complaints.index', 'type' => 'link'],
+        ['label' => 'Shipment', 'icon' => 'truck', 'route' => 'shipment.index', 'type' => 'link'],
+        ['label' => 'Activity', 'icon' => 'activity', 'route' => 'activity.index', 'type' => 'link'],
+        ['label' => 'Administration', 'icon' => 'shield', 'type' => 'dropdown',
+            'children' => [
+                ['label' => 'User Management', 'route' => 'admin.users', 'icon' => 'users'],
+                ['label' => 'User Types', 'route' => 'admin.user-types', 'icon' => 'tag'],
+                ['label' => 'Suggestions', 'route' => 'admin.suggestions', 'icon' => 'message-square'],
+                ['label' => 'System Settings', 'route' => 'settings.index', 'icon' => 'settings'],
+            ],
+        ],
     ];
 }
 

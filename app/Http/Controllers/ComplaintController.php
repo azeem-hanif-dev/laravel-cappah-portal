@@ -131,4 +131,19 @@ class ComplaintController extends Controller
 
         return back()->with('error', 'Failed to update status.');
     }
+
+    public function types()
+    {
+        try { $types = $this->oracle->select("SELECT TYPES_ID, TYPES_DESC FROM COMPLAINT_TYPES ORDER BY TYPES_ID"); }
+        catch (\Throwable $e) { $types = []; }
+        return view('complaints.types', compact('types'));
+    }
+
+    public function storeType(Request $request)
+    {
+        $nextId = $this->oracle->nextSeq('COMPLAINT_TYPES_S');
+        $result = $this->oracle->execute("INSERT INTO COMPLAINT_TYPES (TYPES_ID, TYPES_DESC) VALUES (:id, :desc)", [':id' => $nextId, ':desc' => $request->input('type_name')]);
+        if ($result) { $this->oracle->commit(); return back()->with('success', 'Type added.'); }
+        return back()->with('error', 'Failed.');
+    }
 }

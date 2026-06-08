@@ -57,9 +57,11 @@ class ApiController extends Controller
 
         // Verify password (bcrypt or legacy plaintext)
         $passwordValid = false;
-        if (Hash::check($password, $user['pwd'])) {
-            $passwordValid = true;
-        } elseif (!empty($user['pwd']) && $user['pwd'] === $password) {
+        $storedPwd = $user['pwd'] ?? '';
+
+        if (!empty($storedPwd) && str_starts_with($storedPwd, '$2y$')) {
+            $passwordValid = Hash::check($password, $storedPwd);
+        } elseif (!empty($storedPwd) && $storedPwd === $password) {
             $passwordValid = true;
         }
 

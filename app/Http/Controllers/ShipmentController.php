@@ -51,4 +51,23 @@ class ShipmentController extends Controller
 
         return view('shipment.reports', compact('reports'));
     }
+
+    public function shipmentDetail($orderNo)
+    {
+        try {
+            $sql = "SELECT ftn.*, ftni.*, ii.ITEM_CODE, ii.ITEM_DESC FROM inv_ftns ftn JOIN inv_ftn_items ftni ON ftn.FTN_ID = ftni.FTN_ID LEFT JOIN inv_items ii ON ftni.ITEM_ID = ii.ITEM_ID WHERE ftn.FTN_NO = :no ORDER BY ftn.FTN_ID";
+            $details = $this->oracle->select($sql, [':no' => $orderNo]);
+        } catch (\Throwable $e) { $details = []; }
+        return view('shipment.detail', compact('details', 'orderNo'));
+    }
+
+    public function deptShipmentDetail($orderNo, $deptId)
+    {
+        try {
+            $sql = "SELECT ftn.*, ftni.*, ii.ITEM_CODE, ii.ITEM_DESC, d.DEPT_DESC FROM inv_ftns ftn JOIN inv_ftn_items ftni ON ftn.FTN_ID = ftni.FTN_ID LEFT JOIN inv_items ii ON ftni.ITEM_ID = ii.ITEM_ID LEFT JOIN DEPARTMENTS d ON :dept = d.DEPT_ID WHERE ftn.FTN_NO = :no ORDER BY ftn.FTN_ID";
+            $details = $this->oracle->select($sql, [':no' => $orderNo, ':dept' => $deptId]);
+            $dept = $this->oracle->selectOne("SELECT DEPT_DESC FROM DEPARTMENTS WHERE DEPT_ID = :id", [':id' => $deptId]);
+        } catch (\Throwable $e) { $details = []; $dept = null; }
+        return view('shipment.dept-detail', compact('details', 'orderNo', 'dept', 'deptId'));
+    }
 }

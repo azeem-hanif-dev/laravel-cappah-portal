@@ -40,7 +40,8 @@ class MenuService
 
         $mainItems = $this->oracle->select($mainSql, [':uid' => $userId]);
 
-        if (empty($mainItems)) {
+        // If Oracle RBAC returns fewer than 3 items (insufficient data), use full default menu
+        if (empty($mainItems) || count($mainItems) < 3) {
             return $this->getDefaultMenu();
         }
 

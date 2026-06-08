@@ -65,12 +65,47 @@ class ProductionController extends Controller
     {
         $departId = AuthService::departId();
         $branchId = AuthService::branchId();
-
-        $sql = "SELECT * FROM dept_wise_production_v
-                WHERE BRANCH_ID = :branch
-                ORDER BY RECEIVED_DATE DESC";
-        $completions = $this->oracle->select($sql, [':branch' => $branchId]);
-
+        try {
+            $sql = "SELECT * FROM dept_wise_production_v WHERE BRANCH_ID = :branch ORDER BY RECEIVED_DATE DESC";
+            $completions = $this->oracle->select($sql, [':branch' => $branchId]);
+        } catch (\Throwable $e) { $completions = []; }
         return view('production.completion', compact('completions'));
+    }
+
+    public function machineActivity($machineId)
+    {
+        try {
+            $sql = "SELECT poi.*, ii.ITEM_CODE, ii.ITEM_DESC, ia.*, po.PRODUCTION_ORDER_NO
+                    FROM PO_ITEMS_MACHINE_ASSOC ia
+                    JOIN sm_production_order_items poi ON ia.PO_ITEM_ID = poi.PRODUCTION_ORDER_ITEM_ID
+                    JOIN sm_production_orders po ON poi.PRODUCTION_ORDER_ID = po.PRODUCTION_ORDER_ID
+                    LEFT JOIN inv_items ii ON poi.ITEM_ID = ii.ITEM_ID
+                    WHERE ia.MACHINE_ID = :mid AND po.STATUS = 'APPROVED'";
+            $items = $this->oracle->select($sql, [':mid' => $machineId]);
+        } catch (\Throwable $e) { $items = []; }
+        try {
+            $machine = $this->oracle->selectOne("SELECT dv.* FROM data_values dv WHERE dv.VALUE_ID = :id AND dv.VALUE_SET_ID = 132", [':id' => $machineId]);
+        } catch (\Throwable $e) { $machine = null; }
+        return view('production.machine-activity', compact('items', 'machine'));
+    }
+
+    public function planning()
+    {
+        $departId = AuthService::departId();
+        try {
+            $sql = "SELECT po.*, d.DEPT_DESC FROM sm_production_orders po LEFT JOIN DEPARTMENTS d ON po.DEPT_ID = d.DEPT_ID WHERE po.STATUS = 'APPROVED' ORDER BY po.PRODUCTION_ORDER_ID DESC";
+            $orders = $this->oracle->select($sql);
+        } catch (\Throwable $e) { $orders = []; }
+        $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS");
+        return view('production.planning', compact('orders', 'departments'));
+    }
+
+    public function stockList()
+    {
+        try {
+            $sql = "SELECT * FROM (SELECT ii.ITEM_ID, ii.ITEM_CODE, ii.ITEM_DESC, ii.UOM, NVL((SELECT SUM(QTY) FROM inv_stock_ledger WHERE ITEM_ID = ii.ITEM_ID), 0) AS STOCK FROM inv_items ii WHERE ii.IS_ACTIVE = 'Y' ORDER BY ii.ITEM_ID) WHERE ROWNUM <= 500";
+            $items = $this->oracle->select($sql);
+        } catch (\Throwable $e) { $items = []; }
+        return view('stock.index', compact('items'));
     }
 }
