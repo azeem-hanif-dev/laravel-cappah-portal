@@ -1,0 +1,7 @@
+@extends('components.layouts.app')
+
+@section('content')
+    @section('title', 'Quality Reports')<div class="flex items-center justify-between mb-6"><h1 class="text-2xl font-bold text-surface-900">Quality Reports</h1><x-button variant="primary" size="sm" icon="download">Generate Report</x-button></div>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-5"><x-card><x-slot name="header">Defect Trend</x-slot><div x-data x-init="new ApexCharts($el,{series:[{name:'Defects',data:[12,8,15,10,6,9]}],chart:{type:'line',height:300,fontFamily:'Inter,system-ui,sans-serif',foreColor:'#94a3b8'},colors:['#f59e0b'],stroke:{curve:'smooth',width:3},grid:{borderColor:'#f1f5f9',strokeDashArray:4},xaxis:{categories:['Jan','Feb','Mar','Apr','May','Jun']}}).render()" class="h-[300px]"></div></x-card><x-card><x-slot name="header">Recent Reports</x-slot><div class="space-y-3">@foreach([['name'=>'Monthly QC Report - May','date'=>'Jun 01','author'=>'Lisa Brown'],['name'=>'Weekly QC Summary - W22','date'=>'May 28','author'=>'Tom Wilson'],['name'=>'Quarterly Quality Review','date'=>'Apr 30','author'=>'Lisa Brown']] as $r)<div class="flex items-center justify-between py-3 border-b border-surface-100 last:border-0"><div><p class="text-sm font-medium text-surface-700">{{$r['name']}}</p><p class="text-xs text-surface-400">{{$r['date']}} &middot; {{$r['author']}}</p></div><x-button variant="ghost" size="xs" icon="download"/></div>@endforeach</div></x-card></div>
+
+@endsection

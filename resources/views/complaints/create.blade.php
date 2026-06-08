@@ -1,0 +1,8 @@
+@extends('components.layouts.app')
+
+@section('content')
+    @section('title', 'New Complaint')<div class="max-w-3xl"><div class="flex items-center gap-2 text-sm mb-6"><a href="{{ route('complaints.index') }}" class="text-surface-400 hover:text-primary-500">Complaints</a><x-icons.icon name="chevron-right" class="w-3 h-3 text-surface-300"/><span class="text-surface-700 font-medium">New</span></div><h1 class="text-2xl font-bold text-surface-900 mb-8">Register New Complaint</h1>
+    <x-card><form class="space-y-5"><div class="grid grid-cols-1 sm:grid-cols-2 gap-5"><x-form-input label="Subject" name="subject" required icon="alert-circle"/><x-form-input label="Customer" name="customer" required icon="user"/></div><div class="grid grid-cols-1 sm:grid-cols-2 gap-5"><x-form-input label="Priority" name="priority" type="select" required><option value="">Select</option><option>Low</option><option>Medium</option><option>High</option><option>Critical</option></x-form-input><x-form-input label="Category" name="category" type="select" required><option value="">Select</option><option>Quality</option><option>Delivery</option><option>Packaging</option><option>Other</option></x-form-input></div><x-form-input label="Description" name="description" type="textarea" placeholder="Describe the complaint in detail..."/>
+    <div class="flex items-center justify-end gap-3 pt-4 border-t border-surface-100"><x-button variant="outline" href="{{ route('complaints.index') }}">Cancel</x-button><x-button variant="danger" type="submit" icon="alert-circle">Submit Complaint</x-button></div></form></x-card></div>
+
+@endsection
