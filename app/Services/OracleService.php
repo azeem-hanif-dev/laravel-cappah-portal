@@ -121,6 +121,10 @@ class OracleService
             // Clean up keys (Oracle returns uppercase)
             $clean = [];
             foreach ($row as $k => $v) {
+                // Convert OCI-Lob objects (BLOBs/CLOBs) to strings to prevent Blade errors
+                if (is_object($v) && method_exists($v, 'load')) {
+                    try { $v = $v->load(); } catch (\Throwable $e) { $v = null; }
+                }
                 $clean[strtolower($k)] = $v;
             }
             $results[] = $clean;

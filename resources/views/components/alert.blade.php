@@ -1,17 +1,18 @@
 @props([
-    'type' => 'info',
+    'type' => 'default',
     'dismissible' => true,
     'icon' => null,
 ])
 
 @php
 $typeClasses = [
-    'info' => ['bg' => 'bg-info-50 border-info-200', 'icon' => 'text-info-500', 'text' => 'text-info-800', 'iconName' => 'info'],
-    'success' => ['bg' => 'bg-success-50 border-success-200', 'icon' => 'text-success-500', 'text' => 'text-success-800', 'iconName' => 'check-circle'],
-    'warning' => ['bg' => 'bg-warning-50 border-warning-200', 'icon' => 'text-warning-500', 'text' => 'text-warning-800', 'iconName' => 'alert-triangle'],
-    'danger' => ['bg' => 'bg-danger-50 border-danger-200', 'icon' => 'text-danger-500', 'text' => 'text-danger-800', 'iconName' => 'alert-circle'],
+    'default' => ['bg' => 'bg-neutral-50 border-neutral-200', 'icon' => 'text-neutral-500', 'text' => 'text-neutral-700', 'iconName' => 'info'],
+    'success' => ['bg' => 'bg-success-50 border-success-200', 'icon' => 'text-success-500', 'text' => 'text-success-700', 'iconName' => 'check-circle'],
+    'warning' => ['bg' => 'bg-warning-50 border-warning-200', 'icon' => 'text-warning-500', 'text' => 'text-warning-700', 'iconName' => 'alert-triangle'],
+    'danger' => ['bg' => 'bg-danger-50 border-danger-200', 'icon' => 'text-danger-500', 'text' => 'text-danger-700', 'iconName' => 'alert-circle'],
+    'info' => ['bg' => 'bg-info-50 border-info-200', 'icon' => 'text-info-500', 'text' => 'text-info-700', 'iconName' => 'info'],
 ];
-$c = $typeClasses[$type] ?? $typeClasses['info'];
+$c = $typeClasses[$type] ?? $typeClasses['default'];
 @endphp
 
 <div
@@ -23,7 +24,7 @@ $c = $typeClasses[$type] ?? $typeClasses['info'];
     x-transition:leave="transition ease-in duration-200"
     x-transition:leave-start="opacity-100 translate-y-0"
     x-transition:leave-end="opacity-0 -translate-y-2"
-    {{ $attributes->merge(['class' => 'flex items-start gap-3 p-4 rounded-2xl border ' . $c['bg'] . ' ' . $c['text']]) }}
+    {{ $attributes->merge(['class' => 'flex items-start gap-3 p-4 rounded-xl border-l-4 ' . $c['bg'] . ' ' . $c['text']]) }}
     role="alert"
 >
     <div class="shrink-0 mt-0.5">

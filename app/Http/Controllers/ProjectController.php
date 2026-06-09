@@ -16,28 +16,57 @@ class ProjectController extends Controller
     }
 
     // ─── List All Projects ────────────────────────────
-    public function index()
+    public function index(Request $request)
     {
         $departId = AuthService::departId();
         $branchId = AuthService::branchId();
 
-        $whereClause = "WHERE p.MAIN_PROJECT_ID IS NULL OR p.MAIN_PROJECT_ID = 0";
+        $selectedDepartment = $request->query('department', null);
+        $selectedStatus = $request->query('status', '');
+
+        $whereClause = "WHERE (p.MAIN_PROJECT_ID IS NULL OR p.MAIN_PROJECT_ID = 0)";
         $binds = [];
 
-        if ($departId) {
+        // Department filter: if parameter is null (not in URL), use user's department.
+        // If parameter is present (even empty), use the value (empty = all depts).
+        if ($selectedDepartment === null) {
+            // No department param in URL - fall back to user's department
+            if ($departId) {
+                $whereClause .= " AND p.DEPART_ID = :depart";
+                $binds[':depart'] = $departId;
+            }
+        } elseif ($selectedDepartment !== '') {
+            // Specific department selected
             $whereClause .= " AND p.DEPART_ID = :depart";
-            $binds[':depart'] = $departId;
+            $binds[':depart'] = $selectedDepartment;
+        }
+        // else: $selectedDepartment === '' means "All Departments" - no filter
+
+        if ($selectedStatus !== '') {
+            $whereClause .= " AND p.STATUS = :status";
+            $binds[':status'] = $selectedStatus;
         }
 
-        $sql = "SELECT p.PROJECT_ID, p.SUB_ACC_ID, p.STATUS, p.START_DATE, p.DUE_DATE,
-                       p.DEPART_ID, p.TARGET_HOURS, p.REMARKS, p.PERFORMANCE,
-                       g.SUB_ACCOUNT_CODE_DESC AS CLIENT_NAME
-                FROM PROJECTS p
-                LEFT JOIN GL_SUB_ACCOUNT_CODES g ON p.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
-                {$whereClause}
-                ORDER BY p.PROJECT_ID DESC";
+        $projects = [];
+        try {
+            $sql = "SELECT p.PROJECT_ID, p.SUB_ACC_ID, p.STATUS, p.START_DATE, p.DUE_DATE,
+                           p.DEPART_ID, p.TARGET_HOURS, p.REMARKS, p.PERFORMANCE,
+                           g.SUB_ACCOUNT_CODE_DESC AS CLIENT_NAME
+                    FROM PROJECTS p
+                    LEFT JOIN GL_SUB_ACCOUNT_CODES g ON p.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
+                    {$whereClause}
+                    ORDER BY p.PROJECT_ID DESC";
+            $projects = $this->oracle->select($sql, $binds);
+        } catch (\Throwable $e) {
+            $projects = [];
+        }
 
-        $projects = $this->oracle->select($sql, $binds);
+        // Departments for dropdown
+        $departments = [];
+        try {
+            $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS ORDER BY DEPT_ID");
+        } catch (\Throwable $e) {
+        }
 
         // Statistics
         $stats = [
@@ -47,40 +76,238 @@ class ProjectController extends Controller
             'canceled'   => count(array_filter($projects, fn($p) => ($p['status'] ?? '') === 'CANCELED')),
         ];
 
-        return view('projects.index', compact('projects', 'stats'));
+        return view('projects.index', compact('projects', 'stats', 'departments', 'selectedDepartment', 'selectedStatus'));
     }
 
     // ─── Show Single Project ──────────────────────────
     public function show($id)
     {
-        $sql = "SELECT p.*, g.SUB_ACCOUNT_CODE_DESC AS CLIENT_NAME
-                FROM PROJECTS p
-                LEFT JOIN GL_SUB_ACCOUNT_CODES g ON p.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
-                WHERE p.PROJECT_ID = :id";
+        $branchId = AuthService::branchId();
+        $departId = AuthService::departId();
 
-        $project = $this->oracle->selectOne($sql, [':id' => $id]);
+        // ── Project main data with department info ──
+        try {
+            $sql = "SELECT g.SUB_ACCOUNT_CODE_DESC, p.*, d.DEPT_DESC,
+                           (SELECT COUNT(*) FROM hr_employees WHERE ORG_ID = d.DEPT_ID AND resign_date IS NULL AND branch_id = :br) AS DEPT_HRS
+                    FROM projects p
+                    JOIN GL_SUB_ACCOUNT_CODES g ON p.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
+                    JOIN DEPARTMENTS d ON p.DEPART_ID = d.DEPT_ID
+                    WHERE p.PROJECT_ID = :id AND p.branch_id = :br2";
+            $project = $this->oracle->selectOne($sql, [':id' => $id, ':br' => $branchId, ':br2' => $branchId]);
+            if (!$project) return redirect()->route('projects.index')->with('error', 'Project not found.');
 
-        if (!$project) {
-            return redirect()->route('projects.index')->with('error', 'Project not found.');
+            // Convert BLOB image to base64 string for Blade rendering
+            if (!empty($project['img']) && is_object($project['img'])) {
+                try { $project['img'] = base64_encode($project['img']->load()); }
+                catch (\Throwable $e) { $project['img'] = ''; }
+            } else {
+                $project['img'] = '';
+            }
+        } catch (\Throwable $e) { return redirect()->route('projects.index')->with('error', 'Project not found.'); }
+
+        $projDepId = $project['depart_id'] ?? '';
+        $deptHours = (int)($project['dept_hrs'] ?? 0) * 8;
+
+        // ── Labor cost (UNION: main + sub-projects) ──
+        $laborCost = 0;
+        try {
+            $labSql = "SELECT ROUND(((HE.CURRENT_PAY / 30) / 8) * PSI.TOTAL_HOURS, 2) AS LABOR_COST
+                FROM projects p, hr_employees he, PROJECT_SUB_ITEMS psi
+                WHERE p.MAIN_PROJECT_ID = :id AND Psi.EMP_ID = HE.EMP_ID AND p.PROJECT_ID = psi.project_id
+                UNION ALL
+                SELECT ROUND(((HE.CURRENT_PAY / 30) / 8) * PSI.TOTAL_HOURS, 2) AS LABOR_COST
+                FROM projects p, hr_employees he, PROJECT_SUB_ITEMS psi
+                WHERE p.PROJECT_ID = :id2 AND Psi.EMP_ID = HE.EMP_ID AND p.project_id = psi.project_id";
+            $labRows = $this->oracle->select($labSql, [':id' => $id, ':id2' => $id]);
+            foreach ($labRows as $lr) { $laborCost += (float)($lr['labor_cost'] ?? 0); }
+        } catch (\Throwable $e) {}
+
+        // ── Per-hour labor rate ($fin) ──
+        $finRate = 0;
+        $labourCost = 0;
+        try {
+            $msgUser = $project['msg_user'] ?? '';
+            $supervisorId = $project['pro_supervisor_id'] ?? '';
+            $userIds = array_unique(array_filter(array_merge(explode(' ', $msgUser), [$supervisorId])));
+            foreach ($userIds as $uid) {
+                if (empty($uid)) continue;
+                $emp = $this->oracle->selectOne(
+                    "SELECT he.* FROM hr_employees he, sys_app_users sa WHERE he.EMP_ID = sa.EMP_ID AND sa.USER_ID = :uid",
+                    [':uid' => $uid]
+                );
+                if ($emp) $labourCost += (float)($emp['current_pay'] ?? 0);
+            }
+            $pct = 20 / 100;
+            $sto = (($labourCost / 25) / 8) * $pct;
+            $finRate = $sto + (($labourCost / 25) / 8);
+        } catch (\Throwable $e) {}
+
+        // ── Department employees ──
+        $deptEmployees = 0;
+        try {
+            $deptEmployees = (int)($this->oracle->scalar(
+                "SELECT COUNT(*) FROM hr_employees WHERE ORG_ID = :dep AND resign_date IS NULL AND branch_id = :br",
+                [':dep' => $projDepId, ':br' => $branchId]
+            ) ?? 0);
+        } catch (\Throwable $e) {}
+
+        // ── Today's attendance ──
+        $todayPresent = 0; $todayAvailableHours = 0;
+        try {
+            $todayStr = date('d-M-y');
+            $todayPresent = (int)($this->oracle->scalar(
+                "SELECT COUNT(*) FROM hr_employees JOIN HR_ATTENDANCES ON hr_employees.EMP_ID = HR_ATTENDANCES.EMP_ID
+                 WHERE HR_ATTENDANCES.ATTENDANCE_DATE = :td AND IN_TIME IS NOT NULL AND hr_employees.ORG_ID = :dep AND hr_employees.resign_date IS NULL AND branch_id = :br",
+                [':td' => $todayStr, ':dep' => $projDepId, ':br' => $branchId]
+            ) ?? 0);
+            $todayAvailableHours = $todayPresent * 8;
+        } catch (\Throwable $e) {}
+
+        // ── Today consumed hours ──
+        $todayConsumedHours = 0;
+        try {
+            $todayYmd = date('Y/m/d');
+            $todayConsumedHours = (int)($this->oracle->scalar(
+                "SELECT NVL(SUM(project_sub_items.TOTAL_HOURS), 0) FROM project_sub_items
+                 LEFT JOIN PROJECTS ON project_sub_items.PROJECT_ID = PROJECTS.PROJECT_ID
+                 WHERE PROJECTS.DEPART_ID = :dep AND project_sub_items.CREATION_DATE = :td",
+                [':dep' => $projDepId, ':td' => $todayYmd]
+            ) ?? 0);
+        } catch (\Throwable $e) {}
+
+        // ── Spent hours ──
+        $spentHours = 0;
+        try {
+            $spentHours = (int)($this->oracle->scalar(
+                "SELECT NVL(SUM(TOTAL_HOURS), 0) FROM project_sub_items WHERE PROJECT_ID = :id", [':id' => $id]
+            ) ?? 0);
+        } catch (\Throwable $e) {}
+
+        // ── Material cost ──
+        $totalMaterialCost = 0;
+        try {
+            $totalMaterialCost = (float)($this->oracle->scalar(
+                "SELECT NVL(SUM(Value), 0) FROM projects pr, GL_SUB_ACCOUNT_CODES su, INV_SIN_MIRS sin, inv_items ii, DEPARTMENTS dept, inv_mirs mir
+                 WHERE su.SUB_ACCOUNT_CODE_ID = pr.SUB_ACC_ID AND sin.ITEM_ID = ii.item_id AND sin.SUB_ACCOUNT_ID = su.SUB_ACCOUNT_CODE_ID
+                 AND dept.DEPT_ID = pr.DEPART_ID AND pr.DEPART_ID = mir.ORG_ID AND mir.MIR_ID = sin.MIR_ID AND pr.project_id = :id",
+                [':id' => $id]
+            ) ?? 0);
+        } catch (\Throwable $e) {}
+
+        // ── Total spent labor cost ──
+        $totalSpentLaborCost = $finRate * $spentHours;
+        $totalProjectCost = $totalMaterialCost + $totalSpentLaborCost;
+
+        // ── Sub-projects data ──
+        $subProjectCount = 0; $subTargetHours = 0; $subSpentHours = 0; $subProjectCost = 0;
+        try {
+            $subProjectCount = (int)($this->oracle->scalar(
+                "SELECT COUNT(*) FROM projects WHERE branch_id = :br AND MAIN_PROJECT_ID = :id",
+                [':br' => $branchId, ':id' => $id]
+            ) ?? 0);
+            $subTargetHours = (int)($this->oracle->scalar(
+                "SELECT NVL(SUM(TARGET_HOURS), 0) FROM PROJECTS WHERE MAIN_PROJECT_ID = :id", [':id' => $id]
+            ) ?? 0);
+            $subSpentHours = (int)($this->oracle->scalar(
+                "SELECT NVL(SUM(TOTAL_HOURS), 0) FROM PROJECTS INNER JOIN project_sub_items ON PROJECTS.PROJECT_ID = PROJECT_SUB_ITEMS.PROJECT_ID WHERE PROJECTS.MAIN_PROJECT_ID = :id",
+                [':id' => $id]
+            ) ?? 0);
+
+            // Sub-project costs with material
+            $subProSql = "SELECT P.PROJECT_ID,
+                (SELECT NVL(SUM(PSI.TOTAL_HOURS), 0) FROM PROJECT_SUB_ITEMS PSI WHERE PSI.PROJECT_ID = P.PROJECT_ID) AS SPENTHRS,
+                (SELECT NVL(SUM(Value), 0) FROM projects pr2, GL_SUB_ACCOUNT_CODES su, INV_SIN_MIRS sin, inv_items ii, DEPARTMENTS dept, inv_mirs mir
+                 WHERE su.SUB_ACCOUNT_CODE_ID = pr2.SUB_ACC_ID AND sin.ITEM_ID = ii.item_id AND sin.SUB_ACCOUNT_ID = su.SUB_ACCOUNT_CODE_ID
+                 AND dept.DEPT_ID = pr2.DEPART_ID AND pr2.DEPART_ID = mir.ORG_ID AND mir.MIR_ID = sin.MIR_ID AND pr2.project_id = P.PROJECT_ID) AS MCOST
+                FROM projects P WHERE P.branch_id = :br AND P.MAIN_PROJECT_ID = :id";
+            $subRows = $this->oracle->select($subProSql, [':br' => $branchId, ':id' => $id]);
+            foreach ($subRows as $sr) {
+                $subProjectCost += (float)($sr['mcost'] ?? 0);
+                // Per-sub-project labor cost
+                $msg = $sr['msg_user'] ?? '';
+                $sup = $sr['pro_supervisor_id'] ?? '';
+                $spEmps = array_unique(array_filter(array_merge(explode(' ', $msg), [$sup])));
+                $spLabCost = 0;
+                foreach ($spEmps as $eid) {
+                    if (empty($eid)) continue;
+                    $emp = $this->oracle->selectOne("SELECT he.* FROM hr_employees he, sys_app_users sa WHERE he.EMP_ID = sa.EMP_ID AND sa.USER_ID = :uid", [':uid' => $eid]);
+                    if ($emp) $spLabCost += (float)($emp['current_pay'] ?? 0);
+                }
+                $spPct = 20 / 100;
+                $spSto = (($spLabCost / 25) / 8) * $spPct;
+                $spFin = $spSto + (($spLabCost / 25) / 8);
+                $spHrs = (int)($sr['spenthrs'] ?? 0);
+                $subProjectCost += $spFin * $spHrs;
+            }
+        } catch (\Throwable $e) {}
+
+        // ── Total project hours ──
+        $totalProjectHours = $spentHours + $subSpentHours;
+
+        // ── Project age ──
+        $projectAge = ['type' => '', 'label' => '', 'days' => 0];
+        try {
+            $projStatus = $project['status'] ?? '';
+            $dueDate = $project['due_date'] ?? '';
+            $updatedDate = $project['updated_date'] ?? '';
+            if ($projStatus !== 'COMPLETED') {
+                $duetime = strtotime($dueDate);
+                $today = time();
+                $diff = $today - $duetime;
+                $days = round($diff / 86400);
+                if ($days > 0) { $projectAge = ['type' => 'late', 'label' => 'Late Days', 'days' => $days]; }
+                else { $projectAge = ['type' => 'remaining', 'label' => 'Remaining Days', 'days' => abs($days)]; }
+            } else {
+                $duetime = strtotime($dueDate);
+                $uptime = strtotime($updatedDate);
+                $diff = $uptime - $duetime;
+                $days = round($diff / 86400);
+                if ($days > 0) { $projectAge = ['type' => 'completed_late', 'label' => 'Late Days', 'days' => $days]; }
+                else { $projectAge = ['type' => 'completed_before', 'label' => 'Before Days', 'days' => abs($days)]; }
+            }
+        } catch (\Throwable $e) {}
+
+        // ── Main project name (for SUB projects) ──
+        $mainProjectName = '';
+        $projectType = $project['type'] ?? 'MAIN';
+        if ($projectType === 'SUB' && !empty($project['main_project_id'])) {
+            try {
+                $mainPro = $this->oracle->selectOne(
+                    "SELECT g.SUB_ACCOUNT_CODE_DESC FROM GL_SUB_ACCOUNT_CODES g JOIN projects p ON p.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID WHERE p.PROJECT_ID = :pid",
+                    [':pid' => $project['main_project_id']]
+                );
+                $mainProjectName = $mainPro['sub_account_code_desc'] ?? '';
+            } catch (\Throwable $e) {}
         }
 
-        // Get sub-projects
-        $subSql = "SELECT * FROM PROJECTS WHERE MAIN_PROJECT_ID = :pid ORDER BY PROJECT_ID";
-        $subProjects = $this->oracle->select($subSql, [':pid' => $id]);
+        // ── Counts for tabs ──
+        $subItemCount = 0; $commentCount = 0; $calcCount = 0; $materialCount = 0; $purchaseCount = 0;
+        try {
+            $subItemCount = (int)($this->oracle->scalar("SELECT COUNT(*) FROM project_sub_items WHERE PROJECT_ID = :id", [':id' => $id]) ?? 0);
+            $commentCount = (int)($this->oracle->scalar("SELECT COUNT(*) FROM PRO_COMMENTS WHERE PROJECT_ID = :id", [':id' => $id]) ?? 0);
+            $calcCount = (int)($this->oracle->scalar("SELECT COUNT(*) FROM Calculation WHERE PROJECT_ID = :id", [':id' => $id]) ?? 0);
+        } catch (\Throwable $e) {}
+        try {
+            $subAccId = $project['sub_acc_id'] ?? '';
+            $materialCount = (int)($this->oracle->scalar(
+                "SELECT COUNT(*) FROM INV_SIN_MIRS sin, inv_items ii WHERE SUB_ACC_CODE = :code AND ii.item_id = sin.item_id",
+                [':code' => $subAccId]
+            ) ?? 0);
+            $purchaseCount = (int)($this->oracle->scalar(
+                "SELECT COUNT(*) FROM inv_indents ind, inv_items ii WHERE ii.item_id = ind.item_id AND ind.SUB_ACC_ID = :code",
+                [':code' => $subAccId]
+            ) ?? 0);
+        } catch (\Throwable $e) {}
 
-        // Get project comments
-        $commentSql = "SELECT pc.*, sau.FULL_NAME AS USER_NAME
-                       FROM PRO_COMMENTS pc
-                       LEFT JOIN SYS_APP_USERS sau ON pc.USER_ID = sau.USER_ID
-                       WHERE pc.PROJECT_ID = :pid
-                       ORDER BY pc.CREATION_DATE ASC";
-        $comments = $this->oracle->select($commentSql, [':pid' => $id]);
-
-        // Get project calculations
-        $calcSql = "SELECT * FROM Calculation WHERE PROJECT_ID = :pid ORDER BY CAL_DATE DESC";
-        $calculations = $this->oracle->select($calcSql, [':pid' => $id]);
-
-        return view('projects.show', compact('project', 'subProjects', 'comments', 'calculations'));
+        return view('projects.detail', compact(
+            'id', 'project', 'projectType', 'mainProjectName',
+            'deptHours', 'deptEmployees', 'todayPresent', 'todayAvailableHours', 'todayConsumedHours',
+            'laborCost', 'spentHours', 'totalProjectHours',
+            'totalMaterialCost', 'totalSpentLaborCost', 'finRate', 'totalProjectCost',
+            'subProjectCount', 'subTargetHours', 'subSpentHours', 'subProjectCost',
+            'projectAge',
+            'subItemCount', 'commentCount', 'calcCount', 'materialCount', 'purchaseCount'
+        ));
     }
 
     // ─── Create Project Form ──────────────────────────
@@ -224,53 +451,58 @@ class ProjectController extends Controller
     // ─── Project Overview ─────────────────────────────
     public function overview()
     {
-        $departId = AuthService::departId();
-
-        $binds = [];
-        $whereClause = "WHERE 1=1";
-        if ($departId) {
-            $whereClause .= " AND DEPART_ID = :depart";
-            $binds[':depart'] = $departId;
-        }
-
-        $sql = "SELECT STATUS, COUNT(*) AS CNT
-                FROM PROJECTS {$whereClause}
-                GROUP BY STATUS";
-
-        $statusData = $this->oracle->select($sql, $binds);
-
-        $chartData = [
-            'inprogress' => 0,
-            'completed'  => 0,
-            'created'    => 0,
-            'canceled'   => 0,
-        ];
-
-        foreach ($statusData as $row) {
-            $status = strtolower($row['status'] ?? '');
-            $cnt = (int)($row['cnt'] ?? 0);
-            if (isset($chartData[$status])) {
-                $chartData[$status] = $cnt;
-            }
-        }
-
-        $totalProjects = array_sum($chartData);
-
-        return view('projects.overview', compact('chartData', 'totalProjects'));
+        // Redirect to project listing — individual project detail is at projects/{id}
+        return redirect()->route('projects.index');
     }
 
     // ─── Project Planning ─────────────────────────────
-    public function planning()
+    public function planning(Request $request)
     {
         $departId = AuthService::departId();
-        $sql = "SELECT pp.*, g.SUB_ACCOUNT_CODE_DESC
+        $selectedDepartment = $request->input('department', '');
+
+        $sql = "SELECT pp.*, g.SUB_ACCOUNT_CODE_DESC, d.DEPT_DESC
                 FROM PROJECTPLANNING pp
                 LEFT JOIN GL_SUB_ACCOUNT_CODES g ON pp.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
-                WHERE pp.DEPART_ID = :depart OR :depart IS NULL
-                ORDER BY pp.PLANING_ID DESC";
-        $plannings = $this->oracle->select($sql, [':depart' => $departId]);
+                LEFT JOIN DEPARTMENTS d ON pp.DEPART_ID = d.DEPT_ID";
 
-        return view('projects.planning', compact('plannings'));
+        $binds = [];
+        if ($selectedDepartment !== '') {
+            $sql .= " WHERE pp.DEPART_ID = :depart";
+            $binds[':depart'] = $selectedDepartment;
+        } elseif ($departId) {
+            $sql .= " WHERE pp.DEPART_ID = :depart";
+            $binds[':depart'] = $departId;
+        }
+
+        $sql .= " ORDER BY pp.PLANING_ID DESC";
+        $plannings = $this->oracle->select($sql, $binds);
+
+        $departments = [];
+        try {
+            $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS ORDER BY DEPT_ID");
+        } catch (\Exception $e) {
+        }
+
+        // Get department name for breadcrumb
+        $deptName = '';
+        if ($selectedDepartment !== '') {
+            foreach ($departments as $d) {
+                if (($d['dept_id'] ?? '') === $selectedDepartment) {
+                    $deptName = $d['dept_desc'] ?? '';
+                    break;
+                }
+            }
+        } elseif ($departId) {
+            foreach ($departments as $d) {
+                if (($d['dept_id'] ?? '') === $departId) {
+                    $deptName = $d['dept_desc'] ?? '';
+                    break;
+                }
+            }
+        }
+
+        return view('projects.planning', compact('plannings', 'departments', 'selectedDepartment', 'deptName'));
     }
 
     // ─── Work Orders ──────────────────────────────────
@@ -289,119 +521,321 @@ class ProjectController extends Controller
     public function addComment(Request $request, $id)
     {
         $userId = AuthService::userId();
-        $commentId = $this->oracle->nextSeq('PRO_COMMENTS_S');
+        $commentText = trim($request->input('comment_text', ''));
 
-        $sql = "INSERT INTO PRO_COMMENTS (COMMENT_ID, PROJECT_ID, USER_ID, COMMENT_TEXT, CREATION_DATE)
-                VALUES (:cid, :pid, :uid, :text, SYSDATE)";
-
-        $result = $this->oracle->execute($sql, [
-            ':cid'  => $commentId,
-            ':pid'  => $id,
-            ':uid'  => $userId,
-            ':text' => $request->input('comment_text', ''),
-        ]);
-
-        if ($result) {
-            $this->oracle->commit();
-            return response()->json(['success' => true, 'comment_id' => $commentId]);
+        if (empty($commentText)) {
+            return response()->json(['success' => false, 'message' => 'Comment text is required.'], 400);
         }
 
-        return response()->json(['success' => false, 'message' => 'Failed to add comment.'], 500);
+        // Try sequence first, fall back to MAX+1
+        $commentId = $this->oracle->nextSeq('PRO_COMMENTS_S');
+        if (empty($commentId)) {
+            try {
+                $commentId = ((int)$this->oracle->scalar("SELECT NVL(MAX(COMMENT_ID), 0) + 1 FROM PRO_COMMENTS")) ?: 1;
+            } catch (\Throwable $e) { $commentId = 1; }
+        }
+
+        // Escape single quotes for Oracle safety
+        $safeText = str_replace("'", "''", $commentText);
+
+        try {
+            $sql = "INSERT INTO PRO_COMMENTS (COMMENT_ID, PROJECT_ID, USER_ID, COMMENT_TEXT, CREATION_DATE)
+                    VALUES ($commentId, $id, $userId, '$safeText', SYSDATE)";
+
+            $conn = $this->oracle->getConnection();
+            if (!$conn) {
+                return response()->json(['success' => false, 'message' => 'Database connection failed.'], 500);
+            }
+
+            $stmt = oci_parse($conn, $sql);
+            if (!$stmt) {
+                $err = oci_error($conn);
+                return response()->json(['success' => false, 'message' => 'SQL parse error: ' . ($err['message'] ?? 'unknown')], 500);
+            }
+
+            $exec = @oci_execute($stmt, OCI_COMMIT_ON_SUCCESS);
+            if (!$exec) {
+                $err = oci_error($stmt);
+                oci_free_statement($stmt);
+                return response()->json(['success' => false, 'message' => 'Insert failed: ' . ($err['message'] ?? 'unknown')], 500);
+            }
+
+            oci_free_statement($stmt);
+            return response()->json(['success' => true, 'comment_id' => $commentId]);
+        } catch (\Throwable $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 500);
+        }
     }
 
     // ================================================================
     // NEW METHODS
     // ================================================================
 
-    // ─── Project Detail Dashboard ─────────────────────
+    // ─── Project Detail Dashboard (Full Overview) ─────
     public function projectDetail($id)
     {
+        return $this->show($id);
+    }
+
+    // ─── Create Planning Form ──────────────────────────
+    public function createPlanning()
+    {
         try {
-            $sql = "SELECT p.*, g.SUB_ACCOUNT_CODE_DESC AS CLIENT_NAME,
-                           d.DEPT_DESC AS DEPARTMENT_NAME,
-                           s.FULL_NAME AS SUPERVISOR_NAME
-                    FROM PROJECTS p
-                    LEFT JOIN GL_SUB_ACCOUNT_CODES g ON p.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
-                    LEFT JOIN DEPARTMENTS d ON p.DEPART_ID = d.DEPT_ID
-                    LEFT JOIN SYS_APP_USERS s ON p.PRO_SUPERVISOR_ID = s.USER_ID
-                    WHERE p.PROJECT_ID = :id";
-            $project = $this->oracle->selectOne($sql, [':id' => $id]);
+            $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS ORDER BY DEPT_ID");
+        } catch (\Throwable $e) { $departments = []; }
+        try {
+            $projects = $this->oracle->select(
+                "SELECT * FROM (SELECT SUB_ACCOUNT_CODE_ID, SUB_ACCOUNT_CODE_DESC FROM GL_SUB_ACCOUNT_CODES ORDER BY SUB_ACCOUNT_CODE_ID DESC) WHERE ROWNUM <= 100"
+            );
+        } catch (\Throwable $e) { $projects = []; }
+        try {
+            $users = $this->oracle->select("SELECT USER_ID, FULL_NAME FROM SYS_APP_USERS WHERE BLOCKED = 0 ORDER BY FULL_NAME");
+        } catch (\Throwable $e) { $users = []; }
+        try {
+            $processes = $this->oracle->select("SELECT VALUE_ID, VALUE_SET_DESCRIPTION FROM data_values WHERE VALUE_SET_ID = 313 ORDER BY VALUE_SET_DESCRIPTION");
+        } catch (\Throwable $e) { $processes = []; }
+        try {
+            $items = $this->oracle->select(
+                "SELECT * FROM (SELECT ITEM_ID, ITEM_CODE, ITEM_DESC FROM inv_items WHERE IS_PURCHASABLE = 'Y' ORDER BY ITEM_DESC) WHERE ROWNUM <= 500"
+            );
+        } catch (\Throwable $e) { $items = []; }
+
+        return view('projects.planning-create', compact('departments', 'projects', 'users', 'processes', 'items'));
+    }
+
+    // ─── Store Planning ─────────────────────────────────
+    public function storePlanning(Request $request)
+    {
+        $userId   = AuthService::userId();
+        $branchId = AuthService::branchId();
+
+        $planningId = $this->oracle->nextSeq('PROJECTPLANNING_ID_S');
+        if (!$planningId) {
+            return back()->with('error', 'Failed to generate planning ID.')->withInput();
+        }
+
+        $result = $this->oracle->execute(
+            "INSERT INTO PROJECTPLANNING (
+                PLANING_ID, STATUS, START_DATE, DUE_DATE, DEPART_ID,
+                TARGET_HOURS, SUB_ACC_ID, REMARKS, TYPE, MAIN_PLANING_ID,
+                PLANING_SUPERVISOR_ID, MSG_USER, CREATED_BY, BRANCH_ID
+            ) VALUES (
+                :pid, 'CREATED', TO_DATE(:startDate, 'YYYY-MM-DD'),
+                TO_DATE(:dueDate, 'YYYY-MM-DD'), :departId,
+                :targetHours, :subAccId, :remarks, :type, :mainPlanningId,
+                :supervisorId, :msgUser, :createdBy, :branchId
+            )",
+            [
+                ':pid'            => $planningId,
+                ':startDate'      => $request->input('start_date') ?: date('Y-m-d'),
+                ':dueDate'        => $request->input('due_date') ?: date('Y-m-d'),
+                ':departId'       => $request->input('depart_id', AuthService::departId()),
+                ':targetHours'    => $request->input('target_hours', 0),
+                ':subAccId'       => $request->input('sub_acc_id'),
+                ':remarks'        => $request->input('remarks', ''),
+                ':type'           => $request->input('type', ''),
+                ':mainPlanningId' => $request->input('main_planing_id', ''),
+                ':supervisorId'   => $request->input('planing_supervisor_id', $userId),
+                ':msgUser'        => $request->input('msg_user', ''),
+                ':createdBy'      => $userId,
+                ':branchId'       => $branchId,
+            ]
+        );
+
+        if (!$result) {
+            return back()->with('error', 'Failed to create planning.')->withInput();
+        }
+
+        // Optional BLOB image
+        if ($request->hasFile('img')) {
+            try {
+                $imageContent = file_get_contents($request->file('img')->getRealPath());
+                $this->oracle->saveBlob('PROJECTPLANNING', 'IMG', $imageContent, 'PLANING_ID = :pid', [':pid' => $planningId]);
+            } catch (\Exception $e) {
+            }
+        }
+
+        // Insert planned items
+        $items = $request->input('items', []);
+        foreach ($items as $item) {
+            $itemId = $this->oracle->nextSeq('PLANNED_ITEMS_S');
+            if (!$itemId) {
+                continue;
+            }
+            $this->oracle->execute(
+                "INSERT INTO PLANNED_ITEMS (ITEM_ID, QUANTITY, TIME, RATE, TOTAL, PROCCESS, PLANING_ID)
+                 VALUES (:iid, :qty, :time, :rate, :total, :process, :pid)",
+                [
+                    ':iid'     => $itemId,
+                    ':qty'     => $item['quantity'] ?? 0,
+                    ':time'    => $item['time'] ?? 0,
+                    ':rate'    => $item['rate'] ?? 0,
+                    ':total'   => $item['total'] ?? 0,
+                    ':process' => $item['process'] ?? '',
+                    ':pid'     => $planningId,
+                ]
+            );
+        }
+
+        $this->oracle->commit();
+        return redirect()->route('projects.planning-overview', $planningId)
+            ->with('success', 'Planning created successfully.');
+    }
+
+    // ─── Edit Planning Form ────────────────────────────
+    public function editPlanning($id)
+    {
+        try {
+            $planning = $this->oracle->selectOne(
+                "SELECT pp.*, g.SUB_ACCOUNT_CODE_DESC,
+                        d.DEPT_DESC AS DEPARTMENT_NAME,
+                        sau.FULL_NAME AS SUPERVISOR_NAME
+                 FROM PROJECTPLANNING pp
+                 LEFT JOIN GL_SUB_ACCOUNT_CODES g ON pp.SUB_ACC_ID = g.SUB_ACCOUNT_CODE_ID
+                 LEFT JOIN DEPARTMENTS d ON pp.DEPART_ID = d.DEPT_ID
+                 LEFT JOIN SYS_APP_USERS sau ON pp.PLANING_SUPERVISOR_ID = sau.USER_ID
+                 WHERE pp.PLANING_ID = :id",
+                [':id' => $id]
+            );
         } catch (\Exception $e) {
-            $project = null;
+            $planning = null;
         }
 
-        if (!$project) {
-            return redirect()->route('projects.index')->with('error', 'Project not found.');
+        if (!$planning) {
+            return redirect()->route('projects.planning')->with('error', 'Planning not found.');
         }
 
-        $departId = $project['depart_id'] ?? '';
-        $subAccId = $project['sub_acc_id'] ?? '';
+        $departments  = [];
+        $subAccounts  = [];
+        $users        = [];
+        $plannedItems = [];
 
-        // Department total hours across all projects
-        $deptHours = 0;
         try {
-            $deptHours = $this->oracle->scalar(
-                "SELECT NVL(SUM(TARGET_HOURS), 0) FROM PROJECTS WHERE DEPART_ID = :dept",
-                [':dept' => $departId]
-            ) ?? 0;
+            $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS ORDER BY DEPT_ID");
         } catch (\Exception $e) {
         }
-
-        // Today's available hours from HR_ATTENDANCES
-        $todayHours = 0;
         try {
-            $todayHours = $this->oracle->scalar(
-                "SELECT NVL(SUM(NVL(TOTAL_HOURS, 0)), 0)
-                 FROM HR_ATTENDANCES
-                 WHERE TRUNC(ATTENDANCE_DATE) = TRUNC(SYSDATE)
-                   AND DEPART_ID = :dept",
-                [':dept' => $departId]
-            ) ?? 0;
+            $subAccounts = $this->oracle->select("SELECT SUB_ACCOUNT_CODE_ID, SUB_ACCOUNT_CODE_DESC FROM GL_SUB_ACCOUNT_CODES ORDER BY SUB_ACCOUNT_CODE_ID");
         } catch (\Exception $e) {
         }
-
-        // Today's consumed hours for this project
-        $consumedHours = 0;
         try {
-            $consumedHours = $this->oracle->scalar(
-                "SELECT NVL(SUM(NVL(TOTAL_HOURS, 0)), 0)
-                 FROM PROJECT_SUB_ITEMS
-                 WHERE PROJECT_ID = :pid
-                   AND TRUNC(CREATION_DATE) = TRUNC(SYSDATE)",
-                [':pid' => $id]
-            ) ?? 0;
+            $users = $this->oracle->select("SELECT USER_ID, FULL_NAME FROM SYS_APP_USERS ORDER BY FULL_NAME");
         } catch (\Exception $e) {
         }
-
-        // Labor cost: CURRENT_PAY / 30 / 8 * TOTAL_HOURS per employee
-        $laborCost = 0;
         try {
-            $laborCost = $this->oracle->scalar(
-                "SELECT NVL(SUM(
-                    NVL(e.CURRENT_PAY, 0) / 30 / 8 * NVL(psi.TOTAL_HOURS, 0)
-                ), 0)
-                FROM PROJECT_SUB_ITEMS psi
-                LEFT JOIN EMPLOYEES e ON psi.EMP_ID = e.EMP_ID
-                WHERE psi.PROJECT_ID = :pid",
-                [':pid' => $id]
-            ) ?? 0;
-        } catch (\Exception $e) {
-        }
-
-        // Sub-projects
-        $subProjects = [];
-        try {
-            $subProjects = $this->oracle->select(
-                "SELECT * FROM PROJECTS WHERE MAIN_PROJECT_ID = :pid ORDER BY PROJECT_ID",
+            $plannedItems = $this->oracle->select(
+                "SELECT * FROM PLANNED_ITEMS WHERE PLANING_ID = :pid ORDER BY ITEM_ID",
                 [':pid' => $id]
             );
         } catch (\Exception $e) {
         }
 
-        return view('projects.detail', compact(
-            'project', 'deptHours', 'todayHours', 'consumedHours',
-            'laborCost', 'subProjects'
-        ));
+        return view('projects.planning-edit', compact('planning', 'departments', 'subAccounts', 'users', 'plannedItems'));
+    }
+
+    // ─── Update Planning ───────────────────────────────
+    public function updatePlanning(Request $request, $id)
+    {
+        $userId = AuthService::userId();
+
+        $result = $this->oracle->execute(
+            "UPDATE PROJECTPLANNING SET
+                TARGET_HOURS = :targetHours,
+                START_DATE = TO_DATE(:startDate, 'YYYY-MM-DD'),
+                DUE_DATE = TO_DATE(:dueDate, 'YYYY-MM-DD'),
+                REMARKS = :remarks,
+                PLANING_SUPERVISOR_ID = :supervisorId,
+                MSG_USER = :msgUser,
+                DEPART_ID = :departId,
+                UPDATED_DATE = SYSDATE,
+                UPDATED_BY = :updatedBy
+             WHERE PLANING_ID = :id",
+            [
+                ':targetHours'  => $request->input('target_hours', 0),
+                ':startDate'    => $request->input('start_date'),
+                ':dueDate'      => $request->input('due_date'),
+                ':remarks'      => $request->input('remarks', ''),
+                ':supervisorId' => $request->input('planing_supervisor_id', $userId),
+                ':msgUser'      => $request->input('msg_user', ''),
+                ':departId'     => $request->input('depart_id'),
+                ':updatedBy'    => $userId,
+                ':id'           => $id,
+            ]
+        );
+
+        if (!$result) {
+            return back()->with('error', 'Failed to update planning.')->withInput();
+        }
+
+        // Delete old planned items and re-insert
+        try {
+            $this->oracle->execute("DELETE FROM PLANNED_ITEMS WHERE PLANING_ID = :pid", [':pid' => $id]);
+
+            $items = $request->input('items', []);
+            foreach ($items as $item) {
+                $itemId = $this->oracle->nextSeq('PLANNED_ITEMS_S');
+                if (!$itemId) {
+                    continue;
+                }
+                $this->oracle->execute(
+                    "INSERT INTO PLANNED_ITEMS (ITEM_ID, QUANTITY, TIME, RATE, TOTAL, PROCCESS, PLANING_ID)
+                     VALUES (:iid, :qty, :time, :rate, :total, :process, :pid)",
+                    [
+                        ':iid'     => $itemId,
+                        ':qty'     => $item['quantity'] ?? 0,
+                        ':time'    => $item['time'] ?? 0,
+                        ':rate'    => $item['rate'] ?? 0,
+                        ':total'   => $item['total'] ?? 0,
+                        ':process' => $item['process'] ?? '',
+                        ':pid'     => $id,
+                    ]
+                );
+            }
+        } catch (\Exception $e) {
+            return back()->with('error', 'Failed to update planned items.')->withInput();
+        }
+
+        $this->oracle->commit();
+        return redirect()->route('projects.planning-overview', $id)
+            ->with('success', 'Planning updated successfully.');
+    }
+
+    // ─── Delete Planning ───────────────────────────────
+    public function deletePlanning($id)
+    {
+        try {
+            $this->oracle->execute("DELETE FROM PROJECTPLANNING WHERE PLANING_ID = :id", [':id' => $id]);
+            $this->oracle->commit();
+            return redirect()->route('projects.planning')->with('success', 'Planning deleted successfully.');
+        } catch (\Exception $e) {
+            return back()->with('error', 'Failed to delete planning.');
+        }
+    }
+
+    // ─── AJAX: Planning Items Dropdown ─────────────────
+    public function ajaxPlanningItems(Request $request)
+    {
+        try {
+            $items = $this->oracle->select(
+                "SELECT ITEM_ID, ITEM_DESC FROM inv_items WHERE IS_PURCHASABLE = 'Y' ORDER BY ITEM_DESC"
+            );
+            return response()->json($items);
+        } catch (\Exception $e) {
+            return response()->json([]);
+        }
+    }
+
+    // ─── AJAX: Planning Processes Dropdown ─────────────
+    public function ajaxPlanningProcesses(Request $request)
+    {
+        try {
+            $processes = $this->oracle->select(
+                "SELECT VALUE_SET_ID, VALUE_SET_DESCRIPTION FROM data_values WHERE VALUE_SET_ID = 313 ORDER BY VALUE_SET_DESCRIPTION"
+            );
+            return response()->json($processes);
+        } catch (\Exception $e) {
+            return response()->json([]);
+        }
     }
 
     // ─── Project Sub-Items ────────────────────────────
@@ -1000,5 +1434,53 @@ class ProjectController extends Controller
         }
 
         return view('projects.workorder-detail', compact('workOrder'));
+    }
+
+    public function approveWorkOrder(Request $request, $id)
+    {
+        $sql = "UPDATE WORK_ORDER SET WORK_ORDER_STATUS = 'APPROVED', WORK_ORDER_REMARKS = :remarks WHERE WORK_ORDER_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':remarks' => $request->input('remarks', ''),
+            ':id'      => $id,
+        ]);
+
+        if ($result) {
+            $this->oracle->commit();
+            return back()->with('success', 'Work order approved successfully.');
+        }
+
+        return back()->with('error', 'Failed to approve work order.');
+    }
+
+    public function cancelWorkOrder(Request $request, $id)
+    {
+        $sql = "UPDATE WORK_ORDER SET WORK_ORDER_STATUS = 'CANCELED', WORK_ORDER_REMARKS = :remarks WHERE WORK_ORDER_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':remarks' => $request->input('remarks', ''),
+            ':id'      => $id,
+        ]);
+
+        if ($result) {
+            $this->oracle->commit();
+            return back()->with('success', 'Work order canceled successfully.');
+        }
+
+        return back()->with('error', 'Failed to cancel work order.');
+    }
+
+    public function closeWorkOrder(Request $request, $id)
+    {
+        $sql = "UPDATE WORK_ORDER SET WORK_ORDER_STATUS = 'CLOSED', WORK_ORDER_CLOSING_REMARKS = :remarks WHERE WORK_ORDER_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':remarks' => $request->input('closing_remarks', ''),
+            ':id'      => $id,
+        ]);
+
+        if ($result) {
+            $this->oracle->commit();
+            return back()->with('success', 'Work order closed successfully.');
+        }
+
+        return back()->with('error', 'Failed to close work order.');
     }
 }

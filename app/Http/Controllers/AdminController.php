@@ -59,6 +59,11 @@ class AdminController extends Controller
         try {
             $userId = $this->oracle->nextSeq('SYS_APP_USERS_S');
             $pwd = Hash::make($request->input('password'));
+            $phone = $request->input('phone', '');
+            // Convert Pakistan mobile numbers: 03xx → 923xx
+            if (!empty($phone) && preg_match('/^03\d{9}$/', $phone)) {
+                $phone = '92' . substr($phone, 1);
+            }
 
             $sql = "INSERT INTO SYS_APP_USERS (USER_ID, FULL_NAME, USER_NAME, EMAIL, PWD, USER_TYPE, EMP_ID, DEPART_ID, ERP_USER_ID, PHONE) 
                     VALUES (:uid, :fname, :uname, :email, :pwd, :utype, :empid, :deptid, :erpuid, :phone)";
@@ -72,7 +77,7 @@ class AdminController extends Controller
                 ':empid'  => $request->input('emp_id', ''),
                 ':deptid' => $request->input('depart_id', ''),
                 ':erpuid' => $request->input('erp_user_id', ''),
-                ':phone'  => $request->input('phone', ''),
+                ':phone'  => $phone,
             ]);
 
             if ($result) {
@@ -351,20 +356,33 @@ class AdminController extends Controller
     public function storeSuggestion(Request $request)
     {
         $request->validate([
-            'suggestion_text' => 'required|string|max:4000',
+            'suggestion_title' => 'required|string|max:255',
+            'suggestion_text'  => 'required|string|max:4000',
         ]);
 
         try {
             $userId = AuthService::userId();
             $suggDate = date('Y-m-d H:i:s');
+            $nextId = $this->oracle->nextSeq('Suggestion_S');
 
-            $sql = "INSERT INTO SUGGESTION (SUGGESTION_TEXT, USER_ID, SUGGESTION_DATE) 
-                    VALUES (:stext, :uid, TO_DATE(:sdate, 'YYYY-MM-DD HH24:MI:SS'))";
+            $sql = "INSERT INTO SUGGESTION (SUGGESTION_ID, SUGGESTION_TITLE, SUGGESTION_DESC, CREATED_BY, CREATION_DATE) 
+                    VALUES (:id, :title, :stext, :uid, TO_DATE(:sdate, 'YYYY-MM-DD HH24:MI:SS'))";
             $result = $this->oracle->execute($sql, [
+                ':id'    => $nextId,
+                ':title' => $request->input('suggestion_title'),
                 ':stext' => $request->input('suggestion_text'),
                 ':uid'   => $userId,
                 ':sdate' => $suggDate,
             ]);
+
+            // Handle file upload if present
+            if ($request->hasFile('attachment') && $request->file('attachment')->isValid()) {
+                $file = $request->file('attachment');
+                $content = file_get_contents($file->getRealPath());
+                if ($content) {
+                    $this->oracle->saveBlob('SUGGESTION', 'IMG', $content, 'SUGGESTION_ID = :id', [':id' => $nextId]);
+                }
+            }
 
             if ($result) {
                 $this->oracle->commit();
@@ -373,6 +391,26 @@ class AdminController extends Controller
             return back()->with('error', 'Failed to submit suggestion.');
         } catch (\Throwable $e) {
             return back()->with('error', 'Failed to submit suggestion: ' . $e->getMessage());
+        }
+    }
+
+    public function deleteSuggestion($id)
+    {
+        try {
+            $userId = AuthService::userId();
+            $userType = AuthService::user()['user_type'] ?? 0;
+            // Only admin (type 1) or the creator can delete
+            if ($userType != 1) {
+                $owner = $this->oracle->scalar("SELECT CREATED_BY FROM SUGGESTION WHERE SUGGESTION_ID = :id", [':id' => $id]);
+                if ($owner != $userId) {
+                    return back()->with('error', 'You can only delete your own suggestions.');
+                }
+            }
+            $this->oracle->execute("DELETE FROM SUGGESTION WHERE SUGGESTION_ID = :id", [':id' => $id]);
+            $this->oracle->commit();
+            return back()->with('success', 'Suggestion deleted.');
+        } catch (\Throwable $e) {
+            return back()->with('error', 'Failed to delete.');
         }
     }
 

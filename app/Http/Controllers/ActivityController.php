@@ -43,4 +43,63 @@ class ActivityController extends Controller
         } catch (\Throwable $e) { $activities = []; $person = null; }
         return view('activity.person', compact('activities', 'person', 'userId'));
     }
+
+    public function storeActivity(Request $request)
+    {
+        $userId = AuthService::userId();
+        $departId = AuthService::departId();
+        $branchId = AuthService::branchId();
+
+        $activityId = $this->oracle->nextSeq('DAILY_ACTIVITY_S');
+        if (!$activityId) {
+            return back()->with('error', 'Failed to generate activity ID.')->withInput();
+        }
+
+        $sql = "INSERT INTO ACTIVITY_DAILY (
+                    ACTIVITY_ID, DEPART_ID, ACTIVITY_DATE,
+                    PROJECT_ID, BRANCH_ID, CREATED_BY
+                ) VALUES (
+                    :aid, :dept, TO_DATE(:adate, 'YYYY-MM-DD'),
+                    :pid, :bid, :cby
+                )";
+
+        $result = $this->oracle->execute($sql, [
+            ':aid'   => $activityId,
+            ':dept'  => $departId,
+            ':adate' => $request->input('activity_date', date('Y-m-d')),
+            ':pid'   => $request->input('project_id', ''),
+            ':bid'   => $branchId,
+            ':cby'   => $userId,
+        ]);
+
+        if (!$result) {
+            return back()->with('error', 'Failed to create activity.')->withInput();
+        }
+
+        if ($request->hasFile('attachments')) {
+            foreach ($request->file('attachments') as $file) {
+                $attachId = $this->oracle->nextSeq('DAILY_ACTIVITY_ATTACH_S');
+                if (!$attachId) continue;
+
+                $attachSql = "INSERT INTO DAILY_ATTACH (
+                                ATTACH_ID, ATTACH, REMARKS, F_NAME, F_TYPE, EX
+                            ) VALUES (
+                                :aid, :blob, :remarks, :fname, :ftype, :ex
+                            )";
+
+                $this->oracle->execute($attachSql, [
+                    ':aid'     => $attachId,
+                    ':blob'    => file_get_contents($file->getRealPath()),
+                    ':remarks' => $request->input('file_remarks', ''),
+                    ':fname'   => $file->getClientOriginalName(),
+                    ':ftype'   => $file->getMimeType(),
+                    ':ex'      => $file->getClientOriginalExtension(),
+                ]);
+            }
+        }
+
+        $this->oracle->commit();
+        return redirect()->route('activity.index')
+            ->with('success', 'Activity #' . $activityId . ' created successfully.');
+    }
 }

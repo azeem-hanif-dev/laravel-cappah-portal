@@ -15,8 +15,12 @@ class HRController extends Controller
         $this->oracle = OracleService::instance();
     }
 
-    public function index()
+    public function index(Request $request)
     {
+        $selectedDepartment = $request->input('department', '');
+        $employeeCode = $request->input('employee_code', '');
+        $cnic = $request->input('cnic', '');
+
         $empSql = "SELECT COUNT(*) AS TOTAL FROM HR_EMPLOYEES";
         $totalEmp = (int)($this->oracle->scalar($empSql) ?? 0);
 
@@ -32,13 +36,20 @@ class HRController extends Controller
                     ORDER BY DEPT_DESC";
         $deptEmployees = $this->oracle->select($deptSql);
 
+        // Departments for filter dropdown
+        $departments = [];
+        try {
+            $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS ORDER BY DEPT_ID");
+        } catch (\Exception $e) {
+        }
+
         $stats = [
             'total'         => $totalEmp,
             'present_today' => $presentToday,
             'on_leave'      => (int)($totalEmp * 0.10),
         ];
 
-        return view('hr.index', compact('stats', 'deptEmployees'));
+        return view('hr.index', compact('stats', 'deptEmployees', 'departments', 'selectedDepartment', 'employeeCode', 'cnic'));
     }
 
     public function employees()
@@ -94,11 +105,23 @@ class HRController extends Controller
                     WHERE he.EMP_ID = :eid";
             $employee = $this->oracle->selectOne($sql, [':eid' => $empId]);
 
+            // Fetch profile photo from SYS_USER_PICTURES if available
+            $photo = null;
+            try {
+                $pic = $this->oracle->selectOne(
+                    "SELECT PICTURE FROM SYS_USER_PICTURES WHERE EMP_ID = :eid",
+                    [':eid' => $empId]
+                );
+                if ($pic && !empty($pic['picture']) && is_object($pic['picture'])) {
+                    $photo = base64_encode($pic['picture']->load());
+                }
+            } catch (\Throwable $e) { /* photo optional */ }
+
             if (!$employee) {
                 return back()->with('error', 'Employee not found.');
             }
 
-            return view('hr.employee-detail', compact('employee', 'empId'));
+            return view('hr.employee-detail', compact('employee', 'empId', 'photo'));
         } catch (\Throwable $e) {
             return back()->with('error', 'Failed to load employee detail: ' . $e->getMessage());
         }

@@ -47,6 +47,13 @@ Route::middleware(['oracle.auth'])->group(function () {
         Route::post('/', [ProjectController::class, 'store'])->name('store');
         Route::get('/overview', [ProjectController::class, 'overview'])->name('overview');
         Route::get('/planning', [ProjectController::class, 'planning'])->name('planning');
+        Route::get('/planning/create', [ProjectController::class, 'createPlanning'])->name('planning.create');
+        Route::post('/planning', [ProjectController::class, 'storePlanning'])->name('planning.store');
+        Route::get('/planning/{pid}/edit', [ProjectController::class, 'editPlanning'])->name('planning.edit');
+        Route::put('/planning/{pid}', [ProjectController::class, 'updatePlanning'])->name('planning.update');
+        Route::delete('/planning/{pid}', [ProjectController::class, 'deletePlanning'])->name('planning.delete');
+        Route::get('/ajax/planning-items', [ProjectController::class, 'ajaxPlanningItems'])->name('ajax.planning-items');
+        Route::get('/ajax/planning-processes', [ProjectController::class, 'ajaxPlanningProcesses'])->name('ajax.planning-processes');
         Route::get('/workorders', [ProjectController::class, 'workorders'])->name('workorders');
         Route::get('/report', [ProjectController::class, 'projectReport'])->name('report');
 
@@ -193,9 +200,20 @@ Route::middleware(['oracle.auth'])->group(function () {
         Route::get('/department-detail/{orderNo}/{deptId}', [ShipmentController::class, 'deptShipmentDetail'])->name('dept-detail');
     });
 
+    // Work Order actions
+    Route::post('/workorder/{id}/approve', [App\Http\Controllers\ProjectController::class, 'approveWorkOrder'])->name('workorder.approve');
+    Route::post('/workorder/{id}/cancel', [App\Http\Controllers\ProjectController::class, 'cancelWorkOrder'])->name('workorder.cancel');
+    Route::post('/workorder/{id}/close', [App\Http\Controllers\ProjectController::class, 'closeWorkOrder'])->name('workorder.close');
+
+    // Complaint actions
+    Route::post('/complaints/{id}/approve', [App\Http\Controllers\ComplaintController::class, 'approveComplaint'])->name('complaints.approve');
+    Route::post('/complaints/{id}/cancel', [App\Http\Controllers\ComplaintController::class, 'cancelComplaint'])->name('complaints.cancel');
+    Route::post('/complaints/{id}/close', [App\Http\Controllers\ComplaintController::class, 'closeComplaint'])->name('complaints.close');
+
     // Activity
     Route::get('/activity', [ActivityController::class, 'index'])->name('activity.index');
     Route::get('/activity/{userId}', [ActivityController::class, 'personActivity'])->name('activity.person');
+    Route::post('/activity', [App\Http\Controllers\ActivityController::class, 'storeActivity'])->name('activity.store');
 
     // Settings
     Route::get('/settings', [SettingsController::class, 'index'])->name('settings.index');
@@ -220,6 +238,7 @@ Route::middleware(['oracle.auth'])->group(function () {
         Route::post('/user-types', [AdminController::class, 'storeUserType'])->name('user-types.store');
         Route::get('/suggestions', [AdminController::class, 'suggestions'])->name('suggestions');
         Route::post('/suggestions', [AdminController::class, 'storeSuggestion'])->name('suggestions.store');
+        Route::delete('/suggestions/{id}', [AdminController::class, 'deleteSuggestion'])->name('suggestions.delete');
         Route::get('/news', [AdminController::class, 'news'])->name('news');
         Route::post('/news', [AdminController::class, 'storeNews'])->name('news.store');
     });

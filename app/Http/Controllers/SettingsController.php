@@ -32,17 +32,25 @@ class SettingsController extends Controller
                     SMTP_PORT = :port,
                     SMTP_USERNAME = :user,
                     SMTP_PASSWORD = :pass,
+                    SMTP_SECURE_METHOD = :secureMethod,
                     MAIL_SENT_FROM_ADDRESS = :fromAddr,
-                    MAIL_SENT_FROM_NAME = :fromName
+                    MAIL_SENT_FROM_NAME = :fromName,
+                    SMS_ID = :smsId,
+                    SMS_PASSWORD = :smsPass,
+                    SMS_MASK = :smsMask
                 WHERE ID = 1";
 
         $result = $this->oracle->execute($sql, [
-            ':host'     => $request->input('smtp_host', ''),
-            ':port'     => $request->input('smtp_port', '587'),
-            ':user'     => $request->input('smtp_username', ''),
-            ':pass'     => $request->input('smtp_password', ''),
-            ':fromAddr' => $request->input('from_address', ''),
-            ':fromName' => $request->input('from_name', ''),
+            ':host'         => $request->input('smtp_host', ''),
+            ':port'         => $request->input('smtp_port', '587'),
+            ':user'         => $request->input('smtp_username', ''),
+            ':pass'         => $request->input('smtp_password', ''),
+            ':secureMethod' => $request->input('smtp_secure_method', 'tls'),
+            ':fromAddr'     => $request->input('from_address', ''),
+            ':fromName'     => $request->input('from_name', ''),
+            ':smsId'        => $request->input('sms_id', ''),
+            ':smsPass'      => $request->input('sms_password', ''),
+            ':smsMask'      => $request->input('sms_mask', ''),
         ]);
 
         if ($result) {

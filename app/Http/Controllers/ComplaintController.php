@@ -15,14 +15,25 @@ class ComplaintController extends Controller
         $this->oracle = OracleService::instance();
     }
 
-    public function index()
+    public function index(Request $request)
     {
         $departId = AuthService::departId();
 
         $whereClause = "WHERE 1=1";
         $binds = [];
 
-        if ($departId) {
+        $selectedStatus = $request->input('status', '');
+        $selectedDepartment = $request->input('department', '');
+
+        if ($selectedStatus !== '') {
+            $whereClause .= " AND c.COMPLAINT_STATUS = :status";
+            $binds[':status'] = $selectedStatus;
+        }
+
+        if ($selectedDepartment !== '') {
+            $whereClause .= " AND c.DEPARTMENT_ID = :depart";
+            $binds[':depart'] = $selectedDepartment;
+        } elseif ($departId) {
             $whereClause .= " AND c.DEPARTMENT_ID = :depart";
             $binds[':depart'] = $departId;
         }
@@ -42,7 +53,13 @@ class ComplaintController extends Controller
             'resolved' => count(array_filter($complaints, fn($c) => ($c['complaint_status'] ?? '') === 'CLOSED')),
         ];
 
-        return view('complaints.index', compact('complaints', 'stats'));
+        $departments = [];
+        try {
+            $departments = $this->oracle->select("SELECT DEPT_ID, DEPT_DESC FROM DEPARTMENTS ORDER BY DEPT_ID");
+        } catch (\Exception $e) {
+        }
+
+        return view('complaints.index', compact('complaints', 'stats', 'departments'));
     }
 
     public function show($id)
@@ -67,8 +84,8 @@ class ComplaintController extends Controller
         $typesSql = "SELECT TYPES_ID, TYPES_DESC FROM COMPLAINT_TYPES ORDER BY TYPES_ID";
         $types = $this->oracle->select($typesSql);
 
-        // Get users to assign
-        $usersSql = "SELECT USER_ID, FULL_NAME FROM SYS_APP_USERS WHERE BLOCKED = 0 ORDER BY FULL_NAME";
+        // Get employees for complaint_by dropdowns
+        $usersSql = "SELECT EMP_ID, FIRST_NAME || ' ' || LAST_NAME AS FULL_NAME FROM HR_EMPLOYEES ORDER BY FIRST_NAME";
         $users = $this->oracle->select($usersSql);
 
         // Get projects
@@ -104,6 +121,17 @@ class ComplaintController extends Controller
         ]);
 
         if ($result) {
+            // Handle image upload
+            if ($request->hasFile('complaint_image')) {
+                $file = $request->file('complaint_image');
+                $imageData = file_get_contents($file->getRealPath());
+                $imageSql = "UPDATE COMPLAINTS SET COMPLAINT_IMAGE = :img WHERE COMPLAINT_ID = :id";
+                $this->oracle->execute($imageSql, [
+                    ':img' => $imageData,
+                    ':id'  => $nextId,
+                ]);
+            }
+
             $this->oracle->commit();
             return redirect()->route('complaints.show', $nextId)
                 ->with('success', 'Complaint #' . $nextId . ' registered successfully.');
@@ -115,14 +143,19 @@ class ComplaintController extends Controller
     public function updateStatus(Request $request, $id)
     {
         $status = $request->input('status');
+        $remarks = $request->input('remarks', '');
         $allowed = ['CREATED', 'APPROVED', 'CANCELED', 'CLOSED'];
 
         if (!in_array($status, $allowed)) {
             return back()->with('error', 'Invalid status.');
         }
 
-        $sql = "UPDATE COMPLAINTS SET COMPLAINT_STATUS = :status WHERE COMPLAINT_ID = :id";
-        $result = $this->oracle->execute($sql, [':status' => $status, ':id' => $id]);
+        $sql = "UPDATE COMPLAINTS SET COMPLAINT_STATUS = :status, COMLAINT_REMARKS = :remarks WHERE COMPLAINT_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':status'  => $status,
+            ':remarks' => $remarks,
+            ':id'      => $id,
+        ]);
 
         if ($result) {
             $this->oracle->commit();
@@ -130,6 +163,54 @@ class ComplaintController extends Controller
         }
 
         return back()->with('error', 'Failed to update status.');
+    }
+
+    public function approveComplaint(Request $request, $id)
+    {
+        $sql = "UPDATE COMPLAINTS SET COMPLAINT_STATUS = 'APPROVED', COMLAINT_REMARKS = :remarks WHERE COMPLAINT_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':remarks' => $request->input('remarks', ''),
+            ':id'      => $id,
+        ]);
+
+        if ($result) {
+            $this->oracle->commit();
+            return back()->with('success', 'Complaint approved successfully.');
+        }
+
+        return back()->with('error', 'Failed to approve complaint.');
+    }
+
+    public function cancelComplaint(Request $request, $id)
+    {
+        $sql = "UPDATE COMPLAINTS SET COMPLAINT_STATUS = 'CANCELED', COMLAINT_REMARKS = :remarks WHERE COMPLAINT_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':remarks' => $request->input('remarks', ''),
+            ':id'      => $id,
+        ]);
+
+        if ($result) {
+            $this->oracle->commit();
+            return back()->with('success', 'Complaint canceled successfully.');
+        }
+
+        return back()->with('error', 'Failed to cancel complaint.');
+    }
+
+    public function closeComplaint(Request $request, $id)
+    {
+        $sql = "UPDATE COMPLAINTS SET COMPLAINT_STATUS = 'CLOSED', COMLAINT_CLOSING_REMARKS = :remarks WHERE COMPLAINT_ID = :id";
+        $result = $this->oracle->execute($sql, [
+            ':remarks' => $request->input('closing_remarks', ''),
+            ':id'      => $id,
+        ]);
+
+        if ($result) {
+            $this->oracle->commit();
+            return back()->with('success', 'Complaint closed successfully.');
+        }
+
+        return back()->with('error', 'Failed to close complaint.');
     }
 
     public function types()
